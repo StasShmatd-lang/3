@@ -330,6 +330,7 @@ export function ScreenInner() {
             </p>
             <p>{screen.guestCount} гостей</p>
           </div>
+          <FullscreenButton />
           <button
             type="button"
             onClick={() => setQrOpen(true)}
@@ -434,7 +435,6 @@ export function ScreenInner() {
       >
         0 авто · 1–5 рубрики · S избранное · ← → страницы · F весь экран · Q QR
       </div>
-      <FullscreenButton />
     </main>
   );
 }
