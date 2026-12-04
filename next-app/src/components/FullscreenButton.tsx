@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 
 type FsDoc = Document & {
   webkitFullscreenElement?: Element | null;
@@ -162,30 +163,62 @@ export function FullscreenButton() {
         </button>
       ) : null}
 
-      {hint ? (
-        <div
-          role="status"
-          style={{
-            position: "fixed",
-            left: "50%",
-            top: 24,
-            transform: "translateX(-50%)",
-            zIndex: 70,
-            padding: "12px 20px",
-            borderRadius: 16,
-            background: "rgba(0,0,0,0.85)",
-            border: "1px solid rgba(255,255,255,0.18)",
-            color: "#fff",
-            fontSize: 15,
-            textAlign: "center",
-            maxWidth: "90vw",
-          }}
-        >
-          Браузер не разрешил полный экран. Нажмите <b>{HINT_KEYS}</b> на клавиатуре
-          <br />
-          или откройте ссылку в Chrome / Safari, а не внутри мессенджера.
-        </div>
-      ) : null}
+      {hint ? <FsHint /> : null}
     </>
+  );
+}
+
+/**
+ * Corner «Весь экран» for every page except the guest page (phones) and the
+ * hall screen (it has its own button in the top bar). Always visible.
+ */
+export function GlobalFullscreenButton() {
+  const pathname = usePathname() ?? "/";
+  if (pathname.startsWith("/join") || pathname.startsWith("/screen")) return null;
+  return <CornerFullscreen />;
+}
+
+function CornerFullscreen() {
+  const { active, hint, toggle } = useFullscreen();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={toggle}
+        title={active ? "Выйти из полноэкранного режима (F или Esc)" : "Во весь экран (F)"}
+        className="fixed bottom-4 right-4 z-[60] flex items-center gap-2 rounded-full border-2 border-[var(--lime)] bg-black/70 px-4 py-2.5 text-sm font-semibold text-[var(--lime)] backdrop-blur transition hover:bg-[var(--lime)] hover:text-black"
+      >
+        <Icon active={active} size={18} />
+        {active ? "Свернуть" : "Весь экран"}
+      </button>
+      {hint ? <FsHint /> : null}
+    </>
+  );
+}
+
+function FsHint() {
+  return (
+    <div
+      role="status"
+      style={{
+        position: "fixed",
+        left: "50%",
+        top: 24,
+        transform: "translateX(-50%)",
+        zIndex: 70,
+        padding: "12px 20px",
+        borderRadius: 16,
+        background: "rgba(0,0,0,0.85)",
+        border: "1px solid rgba(255,255,255,0.18)",
+        color: "#fff",
+        fontSize: 15,
+        textAlign: "center",
+        maxWidth: "90vw",
+      }}
+    >
+      Браузер не разрешил полный экран. Нажмите <b>{HINT_KEYS}</b> на клавиатуре
+      <br />
+      или откройте ссылку в Chrome / Safari, а не внутри мессенджера.
+    </div>
   );
 }

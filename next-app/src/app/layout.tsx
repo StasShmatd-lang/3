@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import type { Metadata } from "next";
 import "./globals.css";
+import { GlobalFullscreenButton } from "@/components/FullscreenButton";
 
 // Fonts load in the guest's browser from Google Fonts.
 // (next/font/google downloaded them during the build and sometimes broke the deploy.)
@@ -29,6 +30,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <body className="font-body antialiased" style={fontVars}>
         <div className="noise" aria-hidden />
         <div className="stage">{children}</div>
+        <GlobalFullscreenButton />
       </body>
     </html>
   );
