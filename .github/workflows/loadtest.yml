@@ -1,0 +1,64 @@
+name: loadtest
+on:
+  push:
+    branches: [loadtest]
+    paths: [loadtest/MODE]
+permissions:
+  contents: write
+concurrency: loadtest
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lt
+      - id: cfg
+        run: echo "mode=$(tr -d '[:space:]' < lt/loadtest/MODE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.mode == 'local'
+        with:
+          ref: main
+          path: app
+      - name: Build candidate (types + lint + next build)
+        if: steps.cfg.outputs.mode == 'local'
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p lt/results
+          git -C app apply --verbose ../lt/loadtest/candidate.patch 2>&1 | tee lt/results/local-build.txt
+          cd app/next-app
+          npm ci --no-audit --no-fund 2>&1 | tail -5 | tee -a ../../lt/results/local-build.txt
+          npx tsc --noEmit 2>&1 | tee -a ../../lt/results/local-build.txt
+          npx next build 2>&1 | tail -60 | tee -a ../../lt/results/local-build.txt
+      - name: Start local server (PGlite, no real database)
+        if: steps.cfg.outputs.mode == 'local' && steps.build.outcome == 'success'
+        run: |
+          cd app/next-app
+          nohup npx next start -p 3000 > ../../server.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:3000/ >/dev/null && break; sleep 1; done
+      - name: Run load test
+        if: steps.cfg.outputs.mode == 'prod' || steps.build.outcome == 'success'
+        continue-on-error: true
+        working-directory: lt
+        env:
+          MODE: ${{ steps.cfg.outputs.mode }}
+          BASE_URL: ${{ steps.cfg.outputs.mode == 'local' && 'http://localhost:3000' || 'https://photo-hunt-phi.vercel.app' }}
+        run: node loadtest/run.mjs 2>&1 | tail -150 | tee results/console-${{ steps.cfg.outputs.mode }}.txt
+      - name: Server log
+        if: always() && steps.cfg.outputs.mode == 'local'
+        run: tail -200 server.log > lt/results/local-server-log.txt 2>/dev/null || true
+      - name: Save results to the branch
+        if: always()
+        working-directory: lt
+        run: |
+          git config user.name "loadtest-bot"
+          git config user.email "loadtest-bot@users.noreply.github.com"
+          git add results
+          git commit -m "results ${{ steps.cfg.outputs.mode }} ${{ github.run_id }}" || exit 0
+          git push

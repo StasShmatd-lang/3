@@ -1,0 +1,358 @@
+diff --git a/next-app/src/app/api/host/route.ts b/next-app/src/app/api/host/route.ts
+index 9e814dc..500e4a2 100644
+--- a/next-app/src/app/api/host/route.ts
++++ b/next-app/src/app/api/host/route.ts
+@@ -2,7 +2,13 @@ import { bearerToken, readBodyLimited } from "@/lib/auth";
+ import { err, json } from "@/lib/json";
+ import { BODY_HOST_MAX } from "@/lib/limits";
+ import { rateLimit, requestLimitKey } from "@/lib/rateLimit";
+-import { curateSubmission, moderateSubmission, updateHostEvent, type CurateAction } from "@/lib/store";
++import {
++  curateSubmission,
++  destroyEvent,
++  moderateSubmission,
++  updateHostEvent,
++  type CurateAction,
++} from "@/lib/store";
+ 
+ export const runtime = "nodejs";
+ 
+@@ -54,6 +60,9 @@ export async function POST(req: Request) {
+       });
+       return json({ state });
+     }
++    if (body.action === "destroy") {
++      return json(await destroyEvent(eventId, token));
++    }
+     return err("Неизвестное действие");
+   } catch (e) {
+     return err(e instanceof Error ? e.message : "Ошибка ведущего", 400);
+diff --git a/next-app/src/app/api/img/[id]/route.ts b/next-app/src/app/api/img/[id]/route.ts
+index d14b286..57aedc9 100644
+--- a/next-app/src/app/api/img/[id]/route.ts
++++ b/next-app/src/app/api/img/[id]/route.ts
+@@ -10,7 +10,9 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }>
+   return new Response(Buffer.from(bytes), {
+     headers: {
+       "content-type": "image/jpeg",
+-      "cache-control": "public, max-age=31536000, immutable",
++      // s-maxage lets Vercel's CDN keep it too, so the screen, host and guest
++      // don't each pull the same photo out of the database.
++      "cache-control": "public, max-age=31536000, s-maxage=604800, immutable",
+       "x-content-type-options": "nosniff",
+     },
+   });
+diff --git a/next-app/src/app/api/state/route.ts b/next-app/src/app/api/state/route.ts
+index 129459a..e78ac9c 100644
+--- a/next-app/src/app/api/state/route.ts
++++ b/next-app/src/app/api/state/route.ts
+@@ -1,7 +1,7 @@
+ import { bearerToken } from "@/lib/auth";
+ import { err, json } from "@/lib/json";
+ import { rateLimit, requestLimitKey } from "@/lib/rateLimit";
+-import { loadEvent, resolveState } from "@/lib/store";
++import { loadEventForPoll, resolveState } from "@/lib/store";
+ 
+ export const runtime = "nodejs";
+ 
+@@ -16,7 +16,7 @@ export async function GET(req: Request) {
+     }
+     const eventId = new URL(req.url).searchParams.get("eventId")?.trim();
+     if (!eventId) return err("Нужен eventId", 400);
+-    const event = await loadEvent(eventId);
++    const event = await loadEventForPoll(eventId);
+     if (!event) return err("Событие не найдено", 404);
+     const state = resolveState(event, token);
+     if (!state) return err("Нет доступа", 403);
+diff --git a/next-app/src/app/host/[eventId]/page.tsx b/next-app/src/app/host/[eventId]/page.tsx
+index 1fd7c2c..bd0e85f 100644
+--- a/next-app/src/app/host/[eventId]/page.tsx
++++ b/next-app/src/app/host/[eventId]/page.tsx
+@@ -19,7 +19,7 @@ export default function HostPage() {
+   const [booting, setBooting] = useState(true);
+   const [origin, setOrigin] = useState("");
+   const [qrOpen, setQrOpen] = useState(false);
+-  const { state, error, loading, setState } = usePollState(eventId, token || undefined);
++  const { state, error, loading, setState } = usePollState(eventId, token || undefined, 4000);
+   const host = state?.role === "host" ? (state as HostState) : null;
+ 
+   useEffect(() => {
+diff --git a/next-app/src/app/join/[eventId]/JoinInner.tsx b/next-app/src/app/join/[eventId]/JoinInner.tsx
+index 3f4dd58..d6ab333 100644
+--- a/next-app/src/app/join/[eventId]/JoinInner.tsx
++++ b/next-app/src/app/join/[eventId]/JoinInner.tsx
+@@ -18,14 +18,27 @@ export function JoinInner() {
+   const [busy, setBusy] = useState(false);
+   const [error, setError] = useState<string | null>(null);
+   const [activeMission, setActiveMission] = useState<string | null>(null);
+-  const { state, setState, refresh } = usePollState(eventId, token || undefined);
++  // Guest phones are the bulk of the traffic: a calm 8 s pace (their own uploads
++  // update the page instantly from the server answer anyway).
++  const { state, setState, error: pollError } = usePollState(eventId, token || undefined, 8000);
+   const guest = state?.role === "guest" ? (state as GuestState) : null;
++  const [restored, setRestored] = useState(false);
+ 
+   useEffect(() => {
+     const saved = localStorage.getItem(`ph-guest:${eventId}`) || "";
+     if (saved) setToken(saved);
++    setRestored(true);
+   }, [eventId]);
+ 
++  // Saved entry no longer valid (hunt deleted / recreated) → back to the name form.
++  useEffect(() => {
++    if (!token || guest || !pollError) return;
++    if (/Нет доступа|не найдено/i.test(pollError)) {
++      localStorage.removeItem(`ph-guest:${eventId}`);
++      setToken("");
++    }
++  }, [token, guest, pollError, eventId]);
++
+   useEffect(() => {
+     if (guest?.title) setMetaTitle(guest.title);
+   }, [guest?.title]);
+@@ -65,7 +78,6 @@ export function JoinInner() {
+         body: { eventId, missionId, photo },
+       });
+       setState(res.state);
+-      await refresh();
+     } catch (e) {
+       setError(e instanceof Error ? e.message : "Ошибка загрузки");
+     } finally {
+@@ -74,6 +86,18 @@ export function JoinInner() {
+     }
+   }
+ 
++  // Returning guest: wait for their state instead of flashing the name form
++  // (that flash made people join a second time).
++  if (!restored || (token && !guest)) {
++    return (
++      <main className="shell flex min-h-[60vh] items-center justify-center">
++        <p className="text-[var(--mute)]">
++          {pollError && !/Нет доступа|не найдено/i.test(pollError) ? "Нет связи, пробуем ещё раз…" : "Загружаем охоту…"}
++        </p>
++      </main>
++    );
++  }
++
+   if (!token || !guest) {
+     return (
+       <main className="shell">
+diff --git a/next-app/src/hooks/usePollState.ts b/next-app/src/hooks/usePollState.ts
+index 33323de..2d5537f 100644
+--- a/next-app/src/hooks/usePollState.ts
++++ b/next-app/src/hooks/usePollState.ts
+@@ -4,9 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
+ import { api } from "@/lib/apiClient";
+ import type { PollState } from "@/lib/types";
+ 
+-const POLL_MS = 2000;
+-
+-export function usePollState(eventId: string | undefined, token: string | undefined) {
++/**
++ * Polls /api/state. Every request is a paid function call on Vercel, so:
++ * - each page picks its own pace (hall screen fast, guest phones slow);
++ * - nothing is polled while the tab is hidden (locked phone, other tab),
++ *   and the state is refreshed at once when it comes back.
++ */
++export function usePollState(eventId: string | undefined, token: string | undefined, intervalMs = 2000) {
+   const [state, setState] = useState<PollState | null>(null);
+   const [error, setError] = useState<string | null>(null);
+   const [loading, setLoading] = useState(Boolean(eventId && token));
+@@ -37,10 +41,21 @@ export function usePollState(eventId: string | undefined, token: string | undefi
+       return;
+     }
+     setLoading(true);
++    setError(null);
+     void refresh();
+-    const id = window.setInterval(() => void refresh(), POLL_MS);
+-    return () => window.clearInterval(id);
+-  }, [eventId, token, refresh]);
++    const id = window.setInterval(() => {
++      if (document.visibilityState === "hidden") return;
++      void refresh();
++    }, intervalMs);
++    const onVisible = () => {
++      if (document.visibilityState === "visible") void refresh();
++    };
++    document.addEventListener("visibilitychange", onVisible);
++    return () => {
++      window.clearInterval(id);
++      document.removeEventListener("visibilitychange", onVisible);
++    };
++  }, [eventId, token, refresh, intervalMs]);
+ 
+   return { state, error, loading, refresh, setState };
+ }
+diff --git a/next-app/src/lib/rateLimit.ts b/next-app/src/lib/rateLimit.ts
+index 24b7d4b..bc4e2b6 100644
+--- a/next-app/src/lib/rateLimit.ts
++++ b/next-app/src/lib/rateLimit.ts
+@@ -25,34 +25,22 @@ export function rateLimit(key: string, max: number, windowMs: number) {
+   return b.n <= max;
+ }
+ 
+-/** Postgres/PGlite-backed limiter so counts hold across instances. */
++/**
++ * Postgres/PGlite-backed limiter so counts hold across instances.
++ * One atomic statement: the old read-then-write lost counts when the whole hall
++ * joined at once and cost two round trips per request.
++ */
+ export async function durableRateLimit(key: string, max: number, windowMs: number) {
+-  const now = Date.now();
+-  const rows = await sql<{ hits: number; reset_at: string | Date }>(
+-    "select hits, reset_at from rate_limits where bucket_key = $1",
+-    [key],
++  const rows = await sql<{ hits: number }>(
++    `insert into rate_limits (bucket_key, hits, reset_at)
++     values ($1, 1, NOW() + ($2::bigint * interval '1 millisecond'))
++     on conflict (bucket_key) do update set
++       hits = case when rate_limits.reset_at < NOW() then 1 else rate_limits.hits + 1 end,
++       reset_at = case when rate_limits.reset_at < NOW() then excluded.reset_at else rate_limits.reset_at end
++     returning hits`,
++    [key, windowMs],
+   );
+-  const row = rows[0];
+-  const resetMs = row ? new Date(row.reset_at).getTime() : 0;
+-  let hits = row?.hits ?? 0;
+-  let resetAt = resetMs;
+-
+-  if (!row || now > resetMs) {
+-    hits = 1;
+-    resetAt = now + windowMs;
+-    await sql(
+-      `insert into rate_limits (bucket_key, hits, reset_at)
+-       values ($1, $2, to_timestamp($3 / 1000.0))
+-       on conflict (bucket_key) do update
+-       set hits = excluded.hits, reset_at = excluded.reset_at`,
+-      [key, hits, resetAt],
+-    );
+-    return hits <= max;
+-  }
+-
+-  hits += 1;
+-  await sql("update rate_limits set hits = $2 where bucket_key = $1", [key, hits]);
+-  return hits <= max;
++  return Number(rows[0]?.hits ?? 1) <= max;
+ }
+ 
+ /**
+diff --git a/next-app/src/lib/store.ts b/next-app/src/lib/store.ts
+index 99ade08..3ba19f8 100644
+--- a/next-app/src/lib/store.ts
++++ b/next-app/src/lib/store.ts
+@@ -79,6 +79,46 @@ export async function loadEvent(id: string): Promise<HuntEvent | null> {
+   return parseEvent(rows[0]);
+ }
+ 
++/*
++ * Polling cache. Every phone asks for the state every few seconds; loading the
++ * whole hunt JSON from Postgres each time burned the Neon free-plan transfer
++ * (5 GB/month) within an hour of a big event. Now each poll only reads the
++ * row version (xmin, a few bytes); the full hunt is reloaded only after it
++ * actually changed. The cache lives in the function instance's memory.
++ */
++type CachedEvent = { v: string; event: HuntEvent };
++const cacheHolder = globalThis as unknown as { __phEventCache?: Map<string, CachedEvent> };
++cacheHolder.__phEventCache ??= new Map();
++const eventCache = cacheHolder.__phEventCache;
++const EVENT_CACHE_MAX = 40;
++
++export async function loadEventForPoll(id: string): Promise<HuntEvent | null> {
++  const head = await sql<{ v: string }>("select xmin::text as v from events where id = $1", [id]);
++  if (!head[0]) {
++    eventCache.delete(id);
++    return null;
++  }
++  const hit = eventCache.get(id);
++  if (hit && hit.v === head[0].v) return hit.event;
++  const rows = await sql<EventRow & { v: string }>(
++    "select id, data, xmin::text as v from events where id = $1",
++    [id],
++  );
++  if (!rows[0]) {
++    eventCache.delete(id);
++    return null;
++  }
++  const event = parseEvent(rows[0]);
++  eventCache.delete(id);
++  eventCache.set(id, { v: rows[0].v, event });
++  while (eventCache.size > EVENT_CACHE_MAX) {
++    const oldest = eventCache.keys().next().value;
++    if (oldest === undefined) break;
++    eventCache.delete(oldest);
++  }
++  return event;
++}
++
+ export async function saveEvent(event: HuntEvent, q: Query = sql) {
+   event.updatedAt = Date.now();
+   await q(
+@@ -209,8 +249,11 @@ export function defaultMissionDrafts() {
+   return DEFAULT_MISSIONS.map((text) => ({ id: nanoid(8), text, refPhoto: "" }));
+ }
+ 
+-function guestNameById(event: HuntEvent, guestId: string) {
+-  return event.guests.find((g) => g.id === guestId)?.name ?? "Гость";
++/** guestId → name, built once per state (the old per-photo search was 250 × 1250 steps per poll). */
++function guestNames(event: HuntEvent) {
++  const names = new Map<string, string>();
++  for (const g of event.guests) names.set(g.id, g.name);
++  return (guestId: string) => names.get(guestId) ?? "Гость";
+ }
+ 
+ function missionTextById(event: HuntEvent, missionId: string) {
+@@ -222,6 +265,7 @@ function publicMissions(event: HuntEvent) {
+ }
+ 
+ export function toHostState(event: HuntEvent): HostState {
++  const nameOf = guestNames(event);
+   return {
+     role: "host",
+     eventId: event.id,
+@@ -239,7 +283,7 @@ export function toHostState(event: HuntEvent): HostState {
+       .map((s) => ({
+         ...s,
+         photo: imgSrc(s.photo) ?? "",
+-        guestName: guestNameById(event, s.guestId),
++        guestName: nameOf(s.guestId),
+         missionText: missionTextById(event, s.missionId),
+       })),
+   };
+@@ -270,6 +314,7 @@ export function toGuestState(event: HuntEvent, guestToken: string): GuestState |
+ }
+ 
+ export function toScreenState(event: HuntEvent): ScreenState {
++  const nameOf = guestNames(event);
+   const live = event.submissions
+     .filter((s) => s.status === "approved")
+     .sort((a, b) => b.createdAt - a.createdAt);
+@@ -282,7 +327,7 @@ export function toScreenState(event: HuntEvent): ScreenState {
+       .map((s) => ({
+         id: s.id,
+         photo: imgSrc(s.photo) ?? "",
+-        guestName: guestNameById(event, s.guestId),
++        guestName: nameOf(s.guestId),
+         missionId: m.id,
+         missionText: m.text,
+         starred: Boolean(s.starred),
+@@ -468,6 +513,20 @@ export async function updateHostEvent(
+   });
+ }
+ 
++/** Host removes the whole hunt with all photos at once (frees the database right away). */
++export async function destroyEvent(eventId: string, hostToken: string) {
++  await withTx(async (q) => {
++    const rows = await q<EventRow>("select id, data from events where id = $1 for update", [eventId]);
++    if (!rows[0]) throw new Error("Событие не найдено");
++    if (parseEvent(rows[0]).hostToken !== hostToken) throw new Error("Нет доступа ведущего");
++    await q("delete from images where event_id = $1", [eventId]);
++    await q("delete from events where id = $1", [eventId]);
++    await q("delete from rate_limits where bucket_key = $1", [`join:event:${eventId}`]);
++  });
++  eventCache.delete(eventId);
++  return { deleted: true };
++}
++
+ /** Minimal meta only after a valid guest access key (no open read-by-id). */
+ export function gatedEventMeta(event: HuntEvent) {
+   return {
